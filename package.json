@@ -1,0 +1,53 @@
+{
+  "name": "n8n-nodes-ai-guardrail-router",
+  "version": "1.0.0",
+  "description": "n8n community node that validates LLM JSON, screens for PII and prompt injection, and routes items to pass, review, or reject.",
+  "keywords": [
+    "n8n-community-node-package",
+    "n8n",
+    "ai",
+    "guardrails",
+    "llm"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/waqas-h-shah/n8n-ai-automation-hub",
+  "author": "n8n AI Automation Hub",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/waqas-h-shah/n8n-ai-automation-hub.git"
+  },
+  "main": "dist/nodes/AiGuardrailRouter/AiGuardrailRouter.node.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-node-assets.mjs",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "validate:workflows": "tsx scripts/validate-workflows.ts",
+    "ci": "npm run lint && npm run typecheck && npm test && npm run build && npm run validate:workflows"
+  },
+  "files": [
+    "dist"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": [],
+    "nodes": [
+      "dist/nodes/AiGuardrailRouter/AiGuardrailRouter.node.js"
+    ]
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "peerDependencies": {
+    "n8n-workflow": ">=1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "eslint": "^9.28.0",
+    "n8n-workflow": "2.49.7",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.33.0",
+    "vitest": "^3.2.4"
+  }
+}

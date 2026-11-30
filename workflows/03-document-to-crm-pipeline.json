@@ -1,0 +1,1515 @@
+{
+  "name": "Document to CRM Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Document to CRM Pipeline\nEmail and webhook intake. Plain text skips extraction. Missing text with a binary `data` property goes through Extract from File. The guardrail schema requires parties, a document type, and a confidence score before a CRM record is created.\nIdempotency key: `document:{external_id}`.",
+        "width": 1100,
+        "height": 200,
+        "color": 4
+      },
+      "id": "33333333-0000-4000-8000-000000000072",
+      "name": "Note Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Validation and dead letters\nPass creates the CRM record. Review stores the extraction and notifies Slack without treating it as final. Reject and infrastructure errors share the dead-letter table. Webhook callers get 201, 202, or 422. Email executions skip Respond to Webhook.",
+        "width": 980,
+        "height": 200,
+        "color": 6
+      },
+      "id": "33333333-0000-4000-8000-000000000073",
+      "name": "Note Failures",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "multipleMethods": false,
+        "httpMethod": "POST",
+        "path": "document-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000074",
+      "name": "Document Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        360
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-document-webhook",
+          "name": "Document Webhook Auth"
+        }
+      },
+      "webhookId": "33333333-2222-4333-8444-000000000003"
+    },
+    {
+      "parameters": {
+        "mailbox": "INBOX",
+        "postProcessAction": "read",
+        "format": "resolved",
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000075",
+      "name": "Email Trigger",
+      "type": "n8n-nodes-base.emailReadImap",
+      "typeVersion": 2,
+      "position": [
+        280,
+        640
+      ],
+      "credentials": {
+        "imap": {
+          "id": "credential-imap",
+          "name": "IMAP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "llm-base",
+              "name": "llmBaseUrl",
+              "value": "https://api.openai.com/v1",
+              "type": "string"
+            },
+            {
+              "id": "llm-model",
+              "name": "llmModel",
+              "value": "gpt-4o-mini",
+              "type": "string"
+            },
+            {
+              "id": "crm-url",
+              "name": "crmUrl",
+              "value": "https://crm.example.com/v1/documents",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000076",
+      "name": "Apply Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const current = $input.first();\nconst config = current.json;\nconst body = config.body && typeof config.body === 'object' ? config.body : {};\nlet source = 'webhook';\nlet text = '';\nlet externalId = '';\nlet filename = 'upload.txt';\nif (config.messageId || config.subject || config.textPlain || (typeof config.text === 'string' && !config.body)) {\n  source = 'email';\n  text = String(config.textPlain || config.text || '');\n  externalId = String(config.messageId || '');\n  filename = String(config.subject || 'email.txt');\n} else {\n  text = String(body.text || '');\n  externalId = String(body.external_id || '');\n  filename = String(body.filename || 'upload.txt');\n}\ntext = text.trim().slice(0, 20000);\nconst hasBinary = Boolean(current.binary && current.binary.data);\nlet intake = 'invalid';\nif (externalId && text) intake = 'text';\nelse if (externalId && hasBinary) intake = 'binary';\nreturn [{\n  json: {\n    llmBaseUrl: config.llmBaseUrl,\n    llmModel: config.llmModel,\n    crmUrl: config.crmUrl,\n    intake,\n    source,\n    text,\n    externalId,\n    filename,\n    receivedAt: new Date().toISOString(),\n  },\n  binary: current.binary,\n}];"
+      },
+      "id": "33333333-0000-4000-8000-000000000077",
+      "name": "Normalize Document",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "text",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "text",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Text"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "binary",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "binary",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Binary"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "invalid",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "invalid",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Invalid"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000078",
+      "name": "Route Document",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "binaryPropertyName": "data",
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000079",
+      "name": "Extract PDF",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        640
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Normalize Document').first().json;\nconst text = String($json.text || '').trim().slice(0, 20000);\nif (!text) throw new Error('PDF extraction returned no text');\nreturn [{ json: { ...source, text, intake: 'text' } }];"
+      },
+      "id": "33333333-0000-4000-8000-000000000080",
+      "name": "Use Extracted Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1880,
+        640
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"rejected\", error: \"external_id and document text or a PDF binary named data are required\" }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000081",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1560,
+        900
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    systemPrompt: 'Extract contract fields from the document text. Return JSON only. document_type is msa, order_form, nda, invoice, or other. parties is an array of {role, name}. effective_date is YYYY-MM-DD or an empty string. contract_value is a number of major currency units, 0 if absent. currency is a 3-letter code, or XXX if unknown. obligations is an array of short strings. confidence is 0 to 1. Do not guess missing party names.',\n    userPrompt: 'Filename: ' + item.filename + '\\n\\n' + item.text,\n  },\n}];"
+      },
+      "id": "33333333-0000-4000-8000-000000000082",
+      "name": "Build Extraction Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llmBaseUrl + '/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.llmModel, temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: $json.systemPrompt }, { role: 'user', content: $json.userPrompt }] }) }}"
+      },
+      "id": "33333333-0000-4000-8000-000000000083",
+      "name": "Extract Entities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        420
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-llm-api",
+          "name": "LLM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Build Extraction Prompt').first().json;\nconst content = $json.choices?.[0]?.message?.content;\nif (typeof content !== 'string' || !content.trim()) throw new Error('LLM response did not include message content');\nlet modelOutput = content;\ntry { modelOutput = JSON.parse(content); } catch (error) {}\nreturn [{ json: { ...source, modelOutput, rawModelOutput: String(content).slice(0, 4000) } }];"
+      },
+      "id": "33333333-0000-4000-8000-000000000084",
+      "name": "Parse Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "inputSource": "field",
+        "fieldPath": "modelOutput",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "document_type",
+            "parties",
+            "effective_date",
+            "contract_value",
+            "currency",
+            "obligations",
+            "confidence"
+          ],
+          "properties": {
+            "document_type": {
+              "type": "string",
+              "enum": [
+                "msa",
+                "order_form",
+                "nda",
+                "invoice",
+                "other"
+              ]
+            },
+            "parties": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "role",
+                  "name"
+                ],
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            },
+            "effective_date": {
+              "type": "string",
+              "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$"
+            },
+            "contract_value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "currency": {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 3
+            },
+            "obligations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        },
+        "confidenceField": "confidence",
+        "passThreshold": 0.8,
+        "reviewThreshold": 0.55,
+        "requireConfidence": true,
+        "piiPolicy": "review",
+        "injectionPolicy": "reject"
+      },
+      "id": "33333333-0000-4000-8000-000000000085",
+      "name": "Guard Extraction",
+      "type": "CUSTOM.aiGuardrailRouter",
+      "typeVersion": 1,
+      "position": [
+        3160,
+        420
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst model = item.modelOutput && typeof item.modelOutput === 'object' ? item.modelOutput : {};\nconst route = item.guardrail && item.guardrail.route ? item.guardrail.route : 'reject';\nconst latency = Date.now() - Date.parse(item.receivedAt || '');\nconst reasons = item.guardrail && Array.isArray(item.guardrail.reasons) ? item.guardrail.reasons : [];\nreturn [{\n  json: {\n    ...item,\n    route,\n    documentType: model.document_type || null,\n    parties: Array.isArray(model.parties) ? model.parties : [],\n    effectiveDate: model.effective_date || null,\n    contractValue: typeof model.contract_value === 'number' ? model.contract_value : null,\n    currency: model.currency || null,\n    obligations: Array.isArray(model.obligations) ? model.obligations : [],\n    confidence: item.guardrail ? item.guardrail.confidence : null,\n    fallback: route !== 'pass',\n    hallucinationFlag: false,\n    status: 'ok',\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    payload: { reasons, filename: item.filename },\n    dispatch: route + ':' + item.source,\n    responseBody: { status: route === 'pass' ? 'created' : 'review', external_id: item.externalId, route, document_type: model.document_type || null },\n    slackText: 'Document ' + item.externalId + ' needs review (' + route + '). ' + (reasons.join('; ') || 'low confidence'),\n  },\n}];"
+      },
+      "id": "33333333-0000-4000-8000-000000000086",
+      "name": "Prepare Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "route-is-pass",
+              "leftValue": "={{ $json.route === 'pass' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000087",
+      "name": "Pass to CRM?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3800,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.crmUrl }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ external_id: $json.externalId, filename: $json.filename, document_type: $json.documentType, parties: $json.parties, effective_date: $json.effectiveDate, contract_value: $json.contractValue, currency: $json.currency, obligations: $json.obligations, confidence: $json.confidence }) }}"
+      },
+      "id": "33333333-0000-4000-8000-000000000088",
+      "name": "Create CRM Record",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4120,
+        220
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-crm-api",
+          "name": "CRM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const decision = $('Prepare Decision').first().json;\nreturn [{ json: { ...decision, crmResponse: $json } }];"
+      },
+      "id": "33333333-0000-4000-8000-000000000089",
+      "name": "Restore Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4440,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.document_extractions (\n  external_id, source, document_type, parties, effective_date, contract_value, currency, obligations, validation_route, payload\n) VALUES ($1, $2, $3, $4::jsonb, NULLIF($5, '')::date, $6, $7, $8::jsonb, $9, $10::jsonb)\nON CONFLICT (external_id) DO UPDATE SET\n  source = EXCLUDED.source,\n  document_type = EXCLUDED.document_type,\n  parties = EXCLUDED.parties,\n  effective_date = EXCLUDED.effective_date,\n  contract_value = EXCLUDED.contract_value,\n  currency = EXCLUDED.currency,\n  obligations = EXCLUDED.obligations,\n  validation_route = EXCLUDED.validation_route,\n  payload = EXCLUDED.payload",
+        "options": {
+          "queryReplacement": "={{ [$json.externalId, $json.source, $json.documentType, $json.parties, $json.effectiveDate || '', $json.contractValue, $json.currency, $json.obligations, $json.route, $json.payload] }}"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000090",
+      "name": "Log Extraction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        4440,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ ['document:' + $json.externalId, 'Document to CRM Pipeline', $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000091",
+      "name": "Log AI Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        4760,
+        420
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "pass-webhook",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "pass:webhook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pass Webhook"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "pass-email",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "pass:email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pass Email"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "review-webhook",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "review:webhook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Review Webhook"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "review-email",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "review:email",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Review Email"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000092",
+      "name": "Route Outcome",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        5080,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 201
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000093",
+      "name": "Respond Created",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5400,
+        240
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "33333333-0000-4000-8000-000000000094",
+      "name": "Email Stored",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5400,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_DOC_REVIEW_CHANNEL_ID"
+        },
+        "text": "={{ $json.slackText }}",
+        "otherOptions": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000095",
+      "name": "Slack Review",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        5720,
+        640
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_DOC_REVIEW_CHANNEL_ID"
+        },
+        "text": "={{ $json.slackText }}",
+        "otherOptions": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000096",
+      "name": "Slack Review Email",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        5400,
+        860
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000097",
+      "name": "Respond Review",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5720,
+        640
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "33333333-0000-4000-8000-000000000098",
+      "name": "Review Recorded",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5720,
+        860
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "33333333-0000-4000-8000-000000000099",
+      "name": "Alert Fallback",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        5720,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nlet normalized = {};\ntry { normalized = $('Normalize Document').first().json; } catch (error) {}\nconst message = (item.error && (item.error.message || item.error.description)) || item.message || 'Workflow step failed';\nconst failedNode = (item.error && item.error.node && item.error.node.name) || 'Guard Extraction';\nconst externalId = String(item.externalId || normalized.externalId || $execution.id);\nconst source = item.source || normalized.source || 'unknown';\nconst latency = Date.now() - Date.parse(item.receivedAt || normalized.receivedAt || '');\nconst rejected = item.guardrail && item.guardrail.route === 'reject';\nreturn [{\n  json: {\n    idempotencyKey: ('dead:document:' + externalId + ':' + failedNode).slice(0, 300),\n    workflowName: 'Document to CRM Pipeline',\n    failedNode,\n    errorMessage: String(message).slice(0, 2000),\n    externalId,\n    source,\n    payload: { filename: item.filename || normalized.filename || null, reasons: item.guardrail ? item.guardrail.reasons : [] },\n    runKey: 'document:' + externalId,\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    route: 'reject',\n    fallback: true,\n    hallucinationFlag: false,\n    confidence: item.guardrail ? item.guardrail.confidence : null,\n    status: rejected ? 'rejected' : 'error',\n    responseBody: {\n      status: 'rejected',\n      external_id: externalId,\n      error: rejected ? 'The extraction failed validation and was not written to the CRM.' : 'The request could not be completed. It was logged for follow-up.',\n    },\n  },\n}];"
+      },
+      "id": "33333333-0000-4000-8000-000000000100",
+      "name": "Prepare Dead Letter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        980
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.dead_letters (\n  idempotency_key, workflow_name, failed_node, error_message, payload\n) VALUES ($1, $2, $3, $4, $5::jsonb)\nON CONFLICT (idempotency_key) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.workflowName, $json.failedNode, $json.errorMessage, $json.payload] }}"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000101",
+      "name": "Dead Letter Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3160,
+        980
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ [$json.runKey, $json.workflowName, $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000102",
+      "name": "Log Failed Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3480,
+        980
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_DOC_REVIEW_CHANNEL_ID"
+        },
+        "text": "={{ 'Document workflow failed at ' + $json.failedNode + ' for ' + $json.externalId + '. ' + $json.errorMessage }}",
+        "otherOptions": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000103",
+      "name": "Dead Letter Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3800,
+        980
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "document-failure-webhook",
+              "leftValue": "={{ $json.source === 'webhook' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33333333-0000-4000-8000-000000000104",
+      "name": "Route Failure Response",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4120,
+        980
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "33333333-0000-4000-8000-000000000105",
+      "name": "Respond Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4440,
+        900
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "33333333-0000-4000-8000-000000000106",
+      "name": "Failure Recorded",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4440,
+        1120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "33333333-0000-4000-8000-000000000107",
+      "name": "Error Sink",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4760,
+        1120
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Document Webhook": {
+      "main": [
+        [
+          {
+            "node": "Apply Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Apply Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Config": {
+      "main": [
+        [
+          {
+            "node": "Normalize Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Document": {
+      "main": [
+        [
+          {
+            "node": "Route Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Document": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract PDF",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract PDF": {
+      "main": [
+        [
+          {
+            "node": "Use Extracted Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Use Extracted Text": {
+      "main": [
+        [
+          {
+            "node": "Build Extraction Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Invalid": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Extraction Prompt": {
+      "main": [
+        [
+          {
+            "node": "Extract Entities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Entities": {
+      "main": [
+        [
+          {
+            "node": "Parse Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Extraction": {
+      "main": [
+        [
+          {
+            "node": "Guard Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard Extraction": {
+      "main": [
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Decision": {
+      "main": [
+        [
+          {
+            "node": "Pass to CRM?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pass to CRM?": {
+      "main": [
+        [
+          {
+            "node": "Create CRM Record",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create CRM Record": {
+      "main": [
+        [
+          {
+            "node": "Restore Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Decision": {
+      "main": [
+        [
+          {
+            "node": "Log Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Extraction": {
+      "main": [
+        [
+          {
+            "node": "Log AI Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log AI Run": {
+      "main": [
+        [
+          {
+            "node": "Route Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Outcome": {
+      "main": [
+        [
+          {
+            "node": "Respond Created",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email Stored",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Review Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Created": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Review": {
+      "main": [
+        [
+          {
+            "node": "Slack Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Review": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Review Email": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dead Letter": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Log": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Run": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Alert": {
+      "main": [
+        [
+          {
+            "node": "Route Failure Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Failure Response": {
+      "main": [
+        [
+          {
+            "node": "Respond Failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Failure": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
