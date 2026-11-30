@@ -1,0 +1,1216 @@
+{
+  "name": "AI Lead Enrichment Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AI Lead Enrichment Triage\nHeader-authenticated webhook, enrichment call, JSON-schema ICP score, then the guardrail router. Pass keeps hot, warm, or nurture. Review is forced to tier review. Reject is a dead letter and a 422, not a CRM write.\nIdempotency key: `lead:{external_id}`. Upsert is safe to retry.",
+        "width": 1100,
+        "height": 200,
+        "color": 4
+      },
+      "id": "22222222-0000-4000-8000-000000000042",
+      "name": "Note Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Routing and alerts\nHot leads notify Slack after the CRM upsert and run log succeed. Warm and nurture are stored without paging. Enrichment failures degrade through Enrichment Fallback and clamp confidence so a thin record cannot auto-pass. Slack failures after the decision is stored use Alert Fallback and still return 200.",
+        "width": 980,
+        "height": 200,
+        "color": 5
+      },
+      "id": "22222222-0000-4000-8000-000000000043",
+      "name": "Note Routing",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "multipleMethods": false,
+        "httpMethod": "POST",
+        "path": "lead-intake",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "22222222-0000-4000-8000-000000000044",
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-lead-webhook",
+          "name": "Lead Webhook Auth"
+        }
+      },
+      "webhookId": "22222222-2222-4333-8444-000000000002"
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "llm-base",
+              "name": "llmBaseUrl",
+              "value": "https://api.openai.com/v1",
+              "type": "string"
+            },
+            {
+              "id": "llm-model",
+              "name": "llmModel",
+              "value": "gpt-4o-mini",
+              "type": "string"
+            },
+            {
+              "id": "enrich-url",
+              "name": "enrichmentUrl",
+              "value": "https://enrichment.example.com/v1/companies/enrich",
+              "type": "string"
+            },
+            {
+              "id": "crm-url",
+              "name": "crmUrl",
+              "value": "https://crm.example.com/v1/leads",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "22222222-0000-4000-8000-000000000045",
+      "name": "Apply Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const config = $input.first().json;\nconst body = config.body && typeof config.body === 'object' ? config.body : {};\nconst externalId = String(body.external_id || body.lead_id || '').trim();\nconst email = String(body.email || '').trim().toLowerCase();\nconst company = String(body.company || '').trim();\nconst name = String(body.name || '').trim();\nconst emailOk = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email);\nreturn [{\n  json: {\n    llmBaseUrl: config.llmBaseUrl,\n    llmModel: config.llmModel,\n    enrichmentUrl: config.enrichmentUrl,\n    crmUrl: config.crmUrl,\n    intake: externalId && emailOk ? 'ready' : 'invalid',\n    source: 'webhook',\n    externalId,\n    email,\n    company,\n    name,\n    title: String(body.title || '').slice(0, 200),\n    notes: String(body.notes || '').slice(0, 2000),\n    receivedAt: new Date().toISOString(),\n  },\n}];"
+      },
+      "id": "22222222-0000-4000-8000-000000000046",
+      "name": "Normalize Lead",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ready",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "ready",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Ready"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "invalid",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "invalid",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Invalid"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000047",
+      "name": "Route Intake",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"rejected\", error: \"external_id and a valid email are required\" }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000048",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1560,
+        680
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.enrichmentUrl }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ email: $json.email, company: $json.company, name: $json.name }) }}"
+      },
+      "id": "22222222-0000-4000-8000-000000000049",
+      "name": "Enrich Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1560,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-enrichment-api",
+          "name": "Enrichment API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Normalize Lead').first().json;\nreturn [{ json: { ...source, enrichment: $json, enrichmentError: false } }];"
+      },
+      "id": "22222222-0000-4000-8000-000000000050",
+      "name": "Parse Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1880,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Normalize Lead').first().json;\nreturn [{ json: { ...source, enrichment: null, enrichmentError: true } }];"
+      },
+      "id": "22222222-0000-4000-8000-000000000051",
+      "name": "Enrichment Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1880,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    systemPrompt: 'Score this lead for ICP fit. Return JSON only. tier is hot, warm, or nurture. score and confidence are numbers from 0 to 1. icp_fit and disqualifiers are arrays of short strings. recommended_owner is ae, sdr, or nurture. hot means book a meeting now. Use only the form fields and enrichment object. Do not invent revenue or employee counts that are absent. If enrichment is null, keep confidence at or below 0.4.',\n    userPrompt: JSON.stringify({ email: item.email, company: item.company, name: item.name, title: item.title, notes: item.notes, enrichment: item.enrichment }),\n  },\n}];"
+      },
+      "id": "22222222-0000-4000-8000-000000000052",
+      "name": "Build Score Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llmBaseUrl + '/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.llmModel, temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: $json.systemPrompt }, { role: 'user', content: $json.userPrompt }] }) }}"
+      },
+      "id": "22222222-0000-4000-8000-000000000053",
+      "name": "Score Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-llm-api",
+          "name": "LLM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Build Score Prompt').first().json;\nconst content = $json.choices?.[0]?.message?.content;\nif (typeof content !== 'string' || !content.trim()) throw new Error('LLM response did not include message content');\nlet modelOutput = content;\ntry { modelOutput = JSON.parse(content); } catch (error) {}\nif (modelOutput && typeof modelOutput === 'object' && source.enrichmentError) {\n  const confidence = Number(modelOutput.confidence);\n  modelOutput.confidence = Number.isFinite(confidence) ? Math.min(confidence, 0.49) : 0.2;\n}\nreturn [{ json: { ...source, modelOutput, rawModelOutput: String(content).slice(0, 4000) } }];"
+      },
+      "id": "22222222-0000-4000-8000-000000000054",
+      "name": "Parse Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        400
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "inputSource": "field",
+        "fieldPath": "modelOutput",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tier",
+            "score",
+            "confidence",
+            "icp_fit",
+            "disqualifiers",
+            "recommended_owner"
+          ],
+          "properties": {
+            "tier": {
+              "type": "string",
+              "enum": [
+                "hot",
+                "warm",
+                "nurture"
+              ]
+            },
+            "score": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "icp_fit": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "disqualifiers": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "recommended_owner": {
+              "type": "string",
+              "enum": [
+                "ae",
+                "sdr",
+                "nurture"
+              ]
+            }
+          }
+        },
+        "confidenceField": "confidence",
+        "passThreshold": 0.7,
+        "reviewThreshold": 0.45,
+        "requireConfidence": true,
+        "piiPolicy": "review",
+        "injectionPolicy": "reject"
+      },
+      "id": "22222222-0000-4000-8000-000000000055",
+      "name": "Guard Score",
+      "type": "CUSTOM.aiGuardrailRouter",
+      "typeVersion": 1,
+      "position": [
+        3160,
+        400
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst model = item.modelOutput && typeof item.modelOutput === 'object' ? item.modelOutput : {};\nconst guardRoute = item.guardrail && item.guardrail.route ? item.guardrail.route : 'review';\nlet tier = 'review';\nif (guardRoute === 'pass' && ['hot', 'warm', 'nurture'].includes(model.tier)) tier = model.tier;\nconst latency = Date.now() - Date.parse(item.receivedAt || '');\nconst reasons = item.guardrail && Array.isArray(item.guardrail.reasons) ? item.guardrail.reasons : [];\nreturn [{\n  json: {\n    ...item,\n    tier,\n    route: guardRoute,\n    score: typeof model.score === 'number' ? model.score : null,\n    confidence: item.guardrail ? item.guardrail.confidence : null,\n    fallback: guardRoute !== 'pass' || tier !== model.tier,\n    hallucinationFlag: false,\n    status: 'ok',\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    payload: { reasons, tier, enrichmentError: item.enrichmentError === true, recommendedOwner: model.recommended_owner || null },\n    responseBody: { status: 'accepted', external_id: item.externalId, tier, route: guardRoute },\n    slackText: 'Hot lead ' + item.email + ' at ' + (item.company || 'unknown company') + ' (' + item.externalId + ').',\n  },\n}];"
+      },
+      "id": "22222222-0000-4000-8000-000000000056",
+      "name": "Prepare Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.crmUrl }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ external_id: $json.externalId, email: $json.email, company: $json.company, name: $json.name, title: $json.title, tier: $json.tier, score: $json.score, confidence: $json.confidence, enrichment: $json.enrichment }) }}"
+      },
+      "id": "22222222-0000-4000-8000-000000000057",
+      "name": "Upsert CRM Lead",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3800,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-crm-api",
+          "name": "CRM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const decision = $('Prepare Decision').first().json;\nreturn [{ json: { ...decision, crmResponse: $json } }];"
+      },
+      "id": "22222222-0000-4000-8000-000000000058",
+      "name": "Restore Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4120,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.lead_triage (\n  external_id, email, company, tier, score, rationale, enrichment, payload\n) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::jsonb)\nON CONFLICT (external_id) DO UPDATE SET\n  email = EXCLUDED.email,\n  company = EXCLUDED.company,\n  tier = EXCLUDED.tier,\n  score = EXCLUDED.score,\n  rationale = EXCLUDED.rationale,\n  enrichment = EXCLUDED.enrichment,\n  payload = EXCLUDED.payload,\n  updated_at = NOW()",
+        "options": {
+          "queryReplacement": "={{ [$json.externalId, $json.email, $json.company, $json.tier, $json.score, $json.slackText, $json.enrichment, $json.payload] }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000059",
+      "name": "Log Lead Triage",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        4440,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ ['lead:' + $json.externalId, 'AI Lead Enrichment Triage', $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000060",
+      "name": "Log AI Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        4760,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "tier-is-hot",
+              "leftValue": "={{ $json.tier === 'hot' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "22222222-0000-4000-8000-000000000061",
+      "name": "Hot Lead?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5080,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_HOT_LEAD_CHANNEL_ID"
+        },
+        "text": "={{ $json.slackText }}",
+        "otherOptions": {}
+      },
+      "id": "22222222-0000-4000-8000-000000000062",
+      "name": "Slack Hot Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        5400,
+        240
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000063",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        5720,
+        360
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const decision = $('Prepare Decision').first().json;\nconst item = $input.first().json;\nconst message = (item.error && item.error.message) || 'Slack hot-lead alert failed';\nreturn [{\n  json: {\n    ...decision,\n    idempotencyKey: ('dead:lead:alert:' + decision.externalId).slice(0, 300),\n    workflowName: 'AI Lead Enrichment Triage',\n    failedNode: 'Slack Hot Alert',\n    errorMessage: String(message).slice(0, 2000),\n    payload: { tier: decision.tier, email: decision.email },\n    runKey: 'lead:' + decision.externalId,\n    route: decision.route,\n    fallback: true,\n    hallucinationFlag: false,\n    status: 'ok',\n  },\n}];"
+      },
+      "id": "22222222-0000-4000-8000-000000000064",
+      "name": "Alert Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5400,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.dead_letters (\n  idempotency_key, workflow_name, failed_node, error_message, payload\n) VALUES ($1, $2, $3, $4, $5::jsonb)\nON CONFLICT (idempotency_key) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.workflowName, $json.failedNode, $json.errorMessage, $json.payload] }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000065",
+      "name": "Late Dead Letter Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        5720,
+        620
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nlet normalized = {};\ntry { normalized = $('Normalize Lead').first().json; } catch (error) {}\nconst message = (item.error && (item.error.message || item.error.description)) || item.message || 'Workflow step failed';\nconst failedNode = (item.error && item.error.node && item.error.node.name) || 'Guard Score';\nconst externalId = String(item.externalId || normalized.externalId || $execution.id);\nconst latency = Date.now() - Date.parse(item.receivedAt || normalized.receivedAt || '');\nconst rejected = item.guardrail && item.guardrail.route === 'reject';\nreturn [{\n  json: {\n    idempotencyKey: ('dead:lead:' + externalId + ':' + failedNode).slice(0, 300),\n    workflowName: 'AI Lead Enrichment Triage',\n    failedNode,\n    errorMessage: String(message).slice(0, 2000),\n    externalId,\n    source: 'webhook',\n    payload: { email: item.email || normalized.email || null, reasons: item.guardrail ? item.guardrail.reasons : [] },\n    runKey: 'lead:' + externalId,\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    route: 'reject',\n    fallback: true,\n    hallucinationFlag: false,\n    confidence: item.guardrail ? item.guardrail.confidence : null,\n    status: rejected ? 'rejected' : 'error',\n    responseCode: rejected ? 422 : 500,\n    responseBody: {\n      status: rejected ? 'rejected' : 'error',\n      external_id: externalId,\n      error: rejected ? 'The lead score failed validation and was not written to the CRM.' : 'The request could not be completed. It was logged for follow-up.',\n    },\n  },\n}];"
+      },
+      "id": "22222222-0000-4000-8000-000000000066",
+      "name": "Prepare Dead Letter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        860
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.dead_letters (\n  idempotency_key, workflow_name, failed_node, error_message, payload\n) VALUES ($1, $2, $3, $4, $5::jsonb)\nON CONFLICT (idempotency_key) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.workflowName, $json.failedNode, $json.errorMessage, $json.payload] }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000067",
+      "name": "Dead Letter Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3160,
+        860
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ [$json.runKey, $json.workflowName, $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000068",
+      "name": "Log Failed Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3480,
+        860
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_HOT_LEAD_CHANNEL_ID"
+        },
+        "text": "={{ 'Lead workflow failed at ' + $json.failedNode + ' for ' + $json.externalId + '. ' + $json.errorMessage }}",
+        "otherOptions": {}
+      },
+      "id": "22222222-0000-4000-8000-000000000069",
+      "name": "Dead Letter Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3800,
+        860
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": "={{ $json.responseCode }}"
+        }
+      },
+      "id": "22222222-0000-4000-8000-000000000070",
+      "name": "Respond Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4120,
+        860
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "22222222-0000-4000-8000-000000000071",
+      "name": "Error Sink",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4440,
+        1080
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Apply Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Config": {
+      "main": [
+        [
+          {
+            "node": "Normalize Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Lead": {
+      "main": [
+        [
+          {
+            "node": "Route Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Intake": {
+      "main": [
+        [
+          {
+            "node": "Enrich Lead",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Invalid": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrich Lead": {
+      "main": [
+        [
+          {
+            "node": "Parse Enrichment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Enrichment Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Enrichment": {
+      "main": [
+        [
+          {
+            "node": "Build Score Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enrichment Fallback": {
+      "main": [
+        [
+          {
+            "node": "Build Score Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Score Prompt": {
+      "main": [
+        [
+          {
+            "node": "Score Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Lead": {
+      "main": [
+        [
+          {
+            "node": "Parse Score",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Score": {
+      "main": [
+        [
+          {
+            "node": "Guard Score",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard Score": {
+      "main": [
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Decision": {
+      "main": [
+        [
+          {
+            "node": "Upsert CRM Lead",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert CRM Lead": {
+      "main": [
+        [
+          {
+            "node": "Restore Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Decision": {
+      "main": [
+        [
+          {
+            "node": "Log Lead Triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Lead Triage": {
+      "main": [
+        [
+          {
+            "node": "Log AI Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log AI Run": {
+      "main": [
+        [
+          {
+            "node": "Hot Lead?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hot Lead?": {
+      "main": [
+        [
+          {
+            "node": "Slack Hot Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Hot Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Fallback": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Late Dead Letter Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Accepted": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Late Dead Letter Log": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dead Letter": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Log": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Run": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Alert": {
+      "main": [
+        [
+          {
+            "node": "Respond Failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Failure": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

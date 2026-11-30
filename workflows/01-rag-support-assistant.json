@@ -1,0 +1,1645 @@
+{
+  "name": "RAG Support Assistant",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## RAG Support Assistant\nWebhook and Slack intake. The question is classified, embedded, and retrieved from Qdrant before a grounded JSON answer is drafted. The AI Guardrail Router is the only component allowed to auto-reply. Empty retrieval clamps confidence into the review band so the model cannot pass without evidence.\nIdempotency key: `support:{external_id}`.",
+        "width": 980,
+        "height": 220,
+        "color": 4
+      },
+      "id": "11111111-0000-4000-8000-000000000001",
+      "name": "Note Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Credentials and config\nHeader Auth on the webhook. LLM API and Hub Postgres credentials. Slack account. Channel IDs below are placeholders, not secrets. Qdrant is unauthenticated on the Docker network. Create collection `support_kb` with `scripts/init-qdrant.sh` before activating.",
+        "width": 860,
+        "height": 220,
+        "color": 5
+      },
+      "id": "11111111-0000-4000-8000-000000000002",
+      "name": "Note Credentials",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Failure behavior\nExternal calls retry 3 times, then the error output lands in Prepare Dead Letter. The caller still receives a generic 500 after the failure is stored. Post-reply Slack failures use Alert Fallback and do not send a second webhook response. Bot messages and `[support-bot]` prefixes are ignored so replies cannot loop.",
+        "width": 980,
+        "height": 220,
+        "color": 6
+      },
+      "id": "11111111-0000-4000-8000-000000000003",
+      "name": "Note Failures",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "multipleMethods": false,
+        "httpMethod": "POST",
+        "path": "support-assistant",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000004",
+      "name": "Support Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        280,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-support-webhook",
+          "name": "Support Webhook Auth"
+        }
+      },
+      "webhookId": "11111111-2222-4333-8444-000000000001"
+    },
+    {
+      "parameters": {
+        "authentication": "accessToken",
+        "trigger": [
+          "message"
+        ],
+        "watchWorkspace": false,
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_SUPPORT_CHANNEL_ID"
+        },
+        "options": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000005",
+      "name": "Slack Trigger",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [
+        280,
+        620
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "llm-base",
+              "name": "llmBaseUrl",
+              "value": "https://api.openai.com/v1",
+              "type": "string"
+            },
+            {
+              "id": "llm-model",
+              "name": "llmModel",
+              "value": "gpt-4o-mini",
+              "type": "string"
+            },
+            {
+              "id": "embed-model",
+              "name": "embeddingModel",
+              "value": "text-embedding-3-small",
+              "type": "string"
+            },
+            {
+              "id": "qdrant-url",
+              "name": "qdrantUrl",
+              "value": "http://qdrant:6333",
+              "type": "string"
+            },
+            {
+              "id": "qdrant-collection",
+              "name": "qdrantCollection",
+              "value": "support_kb",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000006",
+      "name": "Apply Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const config = $input.first().json;\nconst body = config.body && typeof config.body === 'object' ? config.body : {};\nconst event = config.event && typeof config.event === 'object' ? config.event : null;\nlet source = 'webhook';\nlet text = '';\nlet externalId = '';\nlet replyChannel = '';\nlet intake = 'invalid';\nif (event) {\n  source = 'slack';\n  text = String(event.text || '');\n  externalId = String(event.client_msg_id || event.ts || '');\n  replyChannel = String(event.channel || '');\n  if (event.bot_id || event.subtype === 'bot_message' || text.trim().startsWith('[support-bot]')) intake = 'ignore';\n} else {\n  text = String(body.text || body.query || body.message || '');\n  externalId = String(body.external_id || body.message_id || '');\n}\ntext = text.trim().slice(0, 8000);\nif (intake !== 'ignore') intake = text && externalId ? 'ready' : 'invalid';\nreturn [{\n  json: {\n    llmBaseUrl: config.llmBaseUrl,\n    llmModel: config.llmModel,\n    embeddingModel: config.embeddingModel,\n    qdrantUrl: config.qdrantUrl,\n    qdrantCollection: config.qdrantCollection,\n    intake,\n    source,\n    text,\n    externalId,\n    replyChannel,\n    receivedAt: new Date().toISOString(),\n  },\n}];"
+      },
+      "id": "11111111-0000-4000-8000-000000000007",
+      "name": "Normalize Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ready",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "ready",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Ready"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ignore",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "ignore",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Ignore"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "invalid",
+                    "leftValue": "={{ $json.intake }}",
+                    "rightValue": "invalid",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Invalid"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000008",
+      "name": "Route Intake",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1240,
+        480
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "11111111-0000-4000-8000-000000000009",
+      "name": "Ignored Bot Message",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: \"rejected\", error: \"external_id and text are required\" }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000010",
+      "name": "Respond Invalid",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1560,
+        900
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    ...item,\n    systemPrompt: 'Classify the customer message. Return JSON only with key category. category must be one of billing, technical, account, other.',\n    userPrompt: item.text,\n  },\n}];"
+      },
+      "id": "11111111-0000-4000-8000-000000000011",
+      "name": "Build Classification Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llmBaseUrl + '/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.llmModel, temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: $json.systemPrompt }, { role: 'user', content: $json.userPrompt }] }) }}"
+      },
+      "id": "11111111-0000-4000-8000-000000000012",
+      "name": "Classify Query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1880,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-llm-api",
+          "name": "LLM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Build Classification Prompt').first().json;\nlet category = 'other';\ntry {\n  const content = $json.choices?.[0]?.message?.content || '{}';\n  const parsed = JSON.parse(content);\n  if (['billing', 'technical', 'account', 'other'].includes(parsed.category)) category = parsed.category;\n} catch (error) {}\nreturn [{ json: { ...source, category } }];"
+      },
+      "id": "11111111-0000-4000-8000-000000000013",
+      "name": "Parse Category",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llmBaseUrl + '/embeddings' }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.embeddingModel, input: $json.text }) }}"
+      },
+      "id": "11111111-0000-4000-8000-000000000014",
+      "name": "Embed Question",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2520,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-llm-api",
+          "name": "LLM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Parse Category').first().json;\nconst embedding = $json.data?.[0]?.embedding;\nif (!Array.isArray(embedding) || embedding.length === 0) {\n  throw new Error('Embedding response did not include a vector');\n}\nreturn [{ json: { ...source, embedding } }];"
+      },
+      "id": "11111111-0000-4000-8000-000000000015",
+      "name": "Parse Embedding",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        380
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.qdrantUrl + '/collections/' + $json.qdrantCollection + '/points/search' }}",
+        "authentication": "none",
+        "sendBody": true,
+        "options": {
+          "timeout": 15000
+        },
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ vector: $json.embedding, limit: 5, with_payload: true }) }}"
+      },
+      "id": "11111111-0000-4000-8000-000000000016",
+      "name": "Search Knowledge",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3160,
+        380
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Parse Embedding').first().json;\nconst points = Array.isArray($json.result) ? $json.result : [];\nconst snippets = points.slice(0, 5).map((point) => ({\n  id: String(point.id ?? ''),\n  score: typeof point.score === 'number' ? point.score : null,\n  title: String(point.payload?.title || ''),\n  text: String(point.payload?.text || point.payload?.content || '').slice(0, 2000),\n}));\nreturn [{ json: { ...source, snippets, retrievalError: false } }];"
+      },
+      "id": "11111111-0000-4000-8000-000000000017",
+      "name": "Parse Snippets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Parse Embedding').first().json;\nreturn [{ json: { ...source, snippets: [], retrievalError: true } }];"
+      },
+      "id": "11111111-0000-4000-8000-000000000018",
+      "name": "Retrieval Fallback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3480,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst snippets = Array.isArray(item.snippets) ? item.snippets : [];\nconst context = snippets.length\n  ? snippets.map((snippet, index) => '[' + (index + 1) + '] id=' + snippet.id + ' title=' + snippet.title + '\\n' + snippet.text).join('\\n\\n')\n  : '(no knowledge snippets were retrieved)';\nreturn [{\n  json: {\n    ...item,\n    systemPrompt: 'You are a support assistant. Answer only from the provided knowledge snippets. If the snippets do not contain the answer, set grounded to false, hallucination_flag to false, confidence at or below 0.4, and answer with a short apology that a specialist will follow up. Do not invent policy, prices, or account state. Return JSON with keys answer, confidence, citations, grounded, hallucination_flag. confidence is a number from 0 to 1. citations is an array of snippet ids you used.',\n    userPrompt: 'Category: ' + item.category + '\\nQuestion: ' + item.text + '\\n\\nSnippets:\\n' + context,\n  },\n}];"
+      },
+      "id": "11111111-0000-4000-8000-000000000019",
+      "name": "Build Answer Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3800,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.llmBaseUrl + '/chat/completions' }}",
+        "authentication": "genericCredentialType",
+        "sendBody": true,
+        "options": {
+          "timeout": 30000
+        },
+        "genericAuthType": "httpHeaderAuth",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: $json.llmModel, temperature: 0, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: $json.systemPrompt }, { role: 'user', content: $json.userPrompt }] }) }}"
+      },
+      "id": "11111111-0000-4000-8000-000000000020",
+      "name": "Draft Answer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        4120,
+        380
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "credential-llm-api",
+          "name": "LLM API"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const source = $('Build Answer Prompt').first().json;\nconst content = $json.choices?.[0]?.message?.content;\nif (typeof content !== 'string' || !content.trim()) {\n  throw new Error('LLM response did not include message content');\n}\nlet modelOutput = content;\ntry { modelOutput = JSON.parse(content); } catch (error) {}\nif (modelOutput && typeof modelOutput === 'object') {\n  const ungrounded = modelOutput.grounded === false || modelOutput.hallucination_flag === true || !Array.isArray(source.snippets) || source.snippets.length === 0;\n  if (ungrounded) {\n    const confidence = Number(modelOutput.confidence);\n    modelOutput.confidence = Number.isFinite(confidence) ? Math.min(confidence, 0.49) : 0.2;\n  }\n}\nreturn [{ json: { ...source, modelOutput, rawModelOutput: String(content).slice(0, 4000) } }];"
+      },
+      "id": "11111111-0000-4000-8000-000000000021",
+      "name": "Parse Answer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4440,
+        380
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "inputSource": "field",
+        "fieldPath": "modelOutput",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "answer",
+            "confidence",
+            "citations",
+            "grounded",
+            "hallucination_flag"
+          ],
+          "properties": {
+            "answer": {
+              "type": "string",
+              "minLength": 1
+            },
+            "confidence": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "citations": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "grounded": {
+              "type": "boolean"
+            },
+            "hallucination_flag": {
+              "type": "boolean"
+            }
+          }
+        },
+        "confidenceField": "confidence",
+        "passThreshold": 0.75,
+        "reviewThreshold": 0.45,
+        "requireConfidence": true,
+        "piiPolicy": "review",
+        "injectionPolicy": "reject"
+      },
+      "id": "11111111-0000-4000-8000-000000000022",
+      "name": "Guard Answer",
+      "type": "CUSTOM.aiGuardrailRouter",
+      "typeVersion": 1,
+      "position": [
+        4760,
+        380
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nconst model = item.modelOutput && typeof item.modelOutput === 'object' ? item.modelOutput : {};\nconst route = item.guardrail && item.guardrail.route ? item.guardrail.route : 'reject';\nconst answer = route === 'pass' ? String(model.answer || '') : '';\nconst reasons = item.guardrail && Array.isArray(item.guardrail.reasons) ? item.guardrail.reasons : [];\nconst latency = Date.now() - Date.parse(item.receivedAt || '');\nconst customerText = route === 'pass'\n  ? '[support-bot] ' + answer\n  : '[support-bot] A specialist will follow up on this request.';\nconst escalationText = 'Support escalation (' + route + ')\\nQuestion: ' + item.text + '\\nReasons: ' + (reasons.join('; ') || 'none');\nreturn [{\n  json: {\n    ...item,\n    route,\n    answer,\n    category: item.category || 'other',\n    confidence: item.guardrail ? item.guardrail.confidence : null,\n    citations: Array.isArray(model.citations) ? model.citations : [],\n    hallucinationFlag: model.hallucination_flag === true || model.grounded === false,\n    fallback: route !== 'pass',\n    status: 'ok',\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    payload: { reasons, retrievalError: item.retrievalError === true, category: item.category || 'other' },\n    customerText,\n    escalationText,\n    dispatch: (route === 'pass' ? 'pass' : 'hold') + ':' + item.source,\n    responseBody: {\n      status: route === 'pass' ? 'answered' : 'escalated',\n      external_id: item.externalId,\n      route,\n      answer: route === 'pass' ? answer : null,\n    },\n  },\n}];"
+      },
+      "id": "11111111-0000-4000-8000-000000000023",
+      "name": "Prepare Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5080,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.support_interactions (\n  external_id, source, query, category, answer, confidence, route, citations, payload\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb)\nON CONFLICT (external_id) DO UPDATE SET\n  source = EXCLUDED.source,\n  query = EXCLUDED.query,\n  category = EXCLUDED.category,\n  answer = EXCLUDED.answer,\n  confidence = EXCLUDED.confidence,\n  route = EXCLUDED.route,\n  citations = EXCLUDED.citations,\n  payload = EXCLUDED.payload,\n  updated_at = NOW()",
+        "options": {
+          "queryReplacement": "={{ [$json.externalId, $json.source, $json.text, $json.category, $json.answer, $json.confidence, $json.route, $json.citations, $json.payload] }}"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000024",
+      "name": "Log Support Interaction",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        5400,
+        380
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ ['support:' + $json.externalId, 'RAG Support Assistant', $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000025",
+      "name": "Log AI Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        5720,
+        380
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "pass-webhook",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "pass:webhook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pass Webhook"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "pass-slack",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "pass:slack",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Pass Slack"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "hold-webhook",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "hold:webhook",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Hold Webhook"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "loose",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "hold-slack",
+                    "leftValue": "={{ $json.dispatch }}",
+                    "rightValue": "hold:slack",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Hold Slack"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000026",
+      "name": "Route Reply",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        6040,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000027",
+      "name": "Respond Answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        6360,
+        220
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.replyChannel || 'SET_SLACK_SUPPORT_CHANNEL_ID' }}"
+        },
+        "text": "={{ $json.customerText }}",
+        "otherOptions": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000028",
+      "name": "Slack Customer Reply",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        6360,
+        420
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000029",
+      "name": "Respond Escalation",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        6360,
+        640
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.replyChannel || 'SET_SLACK_SUPPORT_CHANNEL_ID' }}"
+        },
+        "text": "={{ $json.customerText }}",
+        "otherOptions": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000030",
+      "name": "Slack Holding Reply",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        6360,
+        860
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {},
+      "id": "11111111-0000-4000-8000-000000000031",
+      "name": "Reply Done",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6360,
+        1080
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_ESCALATION_CHANNEL_ID"
+        },
+        "text": "={{ $json.escalationText }}",
+        "otherOptions": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000032",
+      "name": "Slack Escalation",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        6680,
+        740
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {},
+      "id": "11111111-0000-4000-8000-000000000033",
+      "name": "Alert Fallback",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        6680,
+        1080
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first().json;\nlet normalized = {};\ntry { normalized = $('Normalize Request').first().json; } catch (error) {}\nconst message = (item.error && (item.error.message || item.error.description)) || item.message || 'Workflow step failed';\nconst failedNode = (item.error && item.error.node && item.error.node.name) || 'unknown';\nconst externalId = String(item.externalId || normalized.externalId || $execution.id);\nconst source = item.source || normalized.source || 'unknown';\nconst latency = Date.now() - Date.parse(item.receivedAt || normalized.receivedAt || '');\nreturn [{\n  json: {\n    idempotencyKey: ('dead:support:' + externalId + ':' + failedNode).slice(0, 300),\n    workflowName: 'RAG Support Assistant',\n    failedNode,\n    errorMessage: String(message).slice(0, 2000),\n    externalId,\n    source,\n    payload: { text: item.text || normalized.text || null, failedNode },\n    runKey: 'support:' + externalId,\n    latencyMs: Number.isFinite(latency) ? latency : null,\n    route: 'reject',\n    fallback: true,\n    hallucinationFlag: false,\n    confidence: null,\n    status: 'error',\n    responseBody: { status: 'error', external_id: externalId, error: 'The request could not be completed. It was logged for follow-up.' },\n  },\n}];"
+      },
+      "id": "11111111-0000-4000-8000-000000000034",
+      "name": "Prepare Dead Letter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2840,
+        980
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.dead_letters (\n  idempotency_key, workflow_name, failed_node, error_message, payload\n) VALUES ($1, $2, $3, $4, $5::jsonb)\nON CONFLICT (idempotency_key) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.workflowName, $json.failedNode, $json.errorMessage, $json.payload] }}"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000035",
+      "name": "Dead Letter Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3160,
+        980
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.ai_run_log (\n  idempotency_key, workflow_name, external_id, latency_ms, route, fallback, hallucination_flag, confidence, status, detail\n) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  latency_ms = EXCLUDED.latency_ms,\n  route = EXCLUDED.route,\n  fallback = EXCLUDED.fallback,\n  hallucination_flag = EXCLUDED.hallucination_flag,\n  confidence = EXCLUDED.confidence,\n  status = EXCLUDED.status,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ [$json.runKey, $json.workflowName, $json.externalId, $json.latencyMs, $json.route, $json.fallback, $json.hallucinationFlag, $json.confidence, $json.status, $json.payload] }}"
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000036",
+      "name": "Log Failed Run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        3480,
+        980
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_ESCALATION_CHANNEL_ID"
+        },
+        "text": "={{ 'Support workflow failed at ' + $json.failedNode + ' for ' + $json.externalId + '. ' + $json.errorMessage }}",
+        "otherOptions": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000037",
+      "name": "Dead Letter Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        3800,
+        980
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "failure-is-webhook",
+              "leftValue": "={{ $json.source === 'webhook' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "11111111-0000-4000-8000-000000000038",
+      "name": "Route Failure Response",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4120,
+        980
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.responseBody) }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "id": "11111111-0000-4000-8000-000000000039",
+      "name": "Respond Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        4440,
+        900
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "11111111-0000-4000-8000-000000000040",
+      "name": "Failure Recorded",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4440,
+        1120
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "11111111-0000-4000-8000-000000000041",
+      "name": "Error Sink",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4760,
+        1120
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Support Webhook": {
+      "main": [
+        [
+          {
+            "node": "Apply Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Trigger": {
+      "main": [
+        [
+          {
+            "node": "Apply Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Config": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Route Intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Intake": {
+      "main": [
+        [
+          {
+            "node": "Build Classification Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignored Bot Message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Invalid": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Classification Prompt": {
+      "main": [
+        [
+          {
+            "node": "Classify Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Query": {
+      "main": [
+        [
+          {
+            "node": "Parse Category",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Category": {
+      "main": [
+        [
+          {
+            "node": "Embed Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embed Question": {
+      "main": [
+        [
+          {
+            "node": "Parse Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Embedding": {
+      "main": [
+        [
+          {
+            "node": "Search Knowledge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Knowledge": {
+      "main": [
+        [
+          {
+            "node": "Parse Snippets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retrieval Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Snippets": {
+      "main": [
+        [
+          {
+            "node": "Build Answer Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retrieval Fallback": {
+      "main": [
+        [
+          {
+            "node": "Build Answer Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Answer Prompt": {
+      "main": [
+        [
+          {
+            "node": "Draft Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Draft Answer": {
+      "main": [
+        [
+          {
+            "node": "Parse Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Answer": {
+      "main": [
+        [
+          {
+            "node": "Guard Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guard Answer": {
+      "main": [
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Decision",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Decision": {
+      "main": [
+        [
+          {
+            "node": "Log Support Interaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Support Interaction": {
+      "main": [
+        [
+          {
+            "node": "Log AI Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log AI Run": {
+      "main": [
+        [
+          {
+            "node": "Route Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Dead Letter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Reply": {
+      "main": [
+        [
+          {
+            "node": "Respond Answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Customer Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Holding Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reply Done",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Answer": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Customer Reply": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Escalation": {
+      "main": [
+        [
+          {
+            "node": "Slack Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Holding Reply": {
+      "main": [
+        [
+          {
+            "node": "Slack Escalation",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Escalation": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Alert Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dead Letter": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Log": {
+      "main": [
+        [
+          {
+            "node": "Log Failed Run",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Failed Run": {
+      "main": [
+        [
+          {
+            "node": "Dead Letter Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dead Letter Alert": {
+      "main": [
+        [
+          {
+            "node": "Route Failure Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Failure Response": {
+      "main": [
+        [
+          {
+            "node": "Respond Failure",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failure Recorded",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Failure": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

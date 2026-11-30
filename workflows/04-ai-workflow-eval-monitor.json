@@ -1,0 +1,447 @@
+{
+  "name": "AI Workflow Eval Monitor",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## AI Workflow Eval Monitor\nHourly audit of hub.ai_run_log over the last 24 hours. A workflow breaches when it has at least the minimum sample and its p95 latency, fallback rate, hallucination rate, or error rate crosses the threshold in Apply Thresholds. The digest is idempotent per UTC hour.\nNo secrets live in this workflow. Slack and Postgres use n8n credentials.",
+        "width": 1100,
+        "height": 210,
+        "color": 4
+      },
+      "id": "44444444-0000-4000-8000-000000000108",
+      "name": "Note Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        240,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## What the rates mean\nfallback is a non-pass guardrail route. hallucination_flag is set when a grounded answer was ungrounded or explicitly flagged. status error is an infrastructure dead letter. Samples below the minimum do not page. A green run still writes hub.eval_audits.",
+        "width": 860,
+        "height": 210,
+        "color": 5
+      },
+      "id": "44444444-0000-4000-8000-000000000109",
+      "name": "Note Thresholds",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1400,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "44444444-0000-4000-8000-000000000110",
+      "name": "Hourly Audit",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        280,
+        380
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "44444444-0000-4000-8000-000000000111",
+      "name": "Manual Audit",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        280,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "duplicateItem": false,
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "p95",
+              "name": "maxP95Ms",
+              "value": 8000,
+              "type": "number"
+            },
+            {
+              "id": "fallback",
+              "name": "maxFallbackRate",
+              "value": 0.15,
+              "type": "number"
+            },
+            {
+              "id": "hallucination",
+              "name": "maxHallucinationRate",
+              "value": 0.05,
+              "type": "number"
+            },
+            {
+              "id": "error",
+              "name": "maxErrorRate",
+              "value": 0.1,
+              "type": "number"
+            },
+            {
+              "id": "samples",
+              "name": "minSamples",
+              "value": 20,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "44444444-0000-4000-8000-000000000112",
+      "name": "Apply Thresholds",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        600,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "SELECT\n  workflow_name,\n  COUNT(*)::int AS runs,\n  COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY COALESCE(latency_ms, 0)), 0) AS p95_ms,\n  COALESCE(AVG(CASE WHEN fallback THEN 1.0 ELSE 0.0 END), 0) AS fallback_rate,\n  COALESCE(AVG(CASE WHEN hallucination_flag THEN 1.0 ELSE 0.0 END), 0) AS hallucination_rate,\n  COALESCE(AVG(CASE WHEN status = 'error' THEN 1.0 ELSE 0.0 END), 0) AS error_rate\nFROM hub.ai_run_log\nWHERE created_at >= NOW() - INTERVAL '24 hours'\nGROUP BY workflow_name\nORDER BY workflow_name",
+        "options": {}
+      },
+      "id": "44444444-0000-4000-8000-000000000113",
+      "name": "Fetch Run Stats",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        920,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const thresholds = $('Apply Thresholds').first().json;\nconst rows = $input.all().map((item) => item.json).filter((row) => row && row.workflow_name);\nconst minSamples = Number(thresholds.minSamples);\nconst limits = {\n  p95_ms: Number(thresholds.maxP95Ms),\n  fallback_rate: Number(thresholds.maxFallbackRate),\n  hallucination_rate: Number(thresholds.maxHallucinationRate),\n  error_rate: Number(thresholds.maxErrorRate),\n};\nconst breaches = [];\nfor (const row of rows) {\n  const runs = Number(row.runs || 0);\n  if (runs < minSamples) continue;\n  const checks = [\n    ['p95_ms', Number(row.p95_ms)],\n    ['fallback_rate', Number(row.fallback_rate)],\n    ['hallucination_rate', Number(row.hallucination_rate)],\n    ['error_rate', Number(row.error_rate)],\n  ];\n  for (const [metric, value] of checks) {\n    if (value > limits[metric]) {\n      breaches.push({ workflow: row.workflow_name, metric, value, limit: limits[metric], runs });\n    }\n  }\n}\nconst sampleSize = rows.reduce((sum, row) => sum + Number(row.runs || 0), 0);\nconst breached = breaches.length > 0;\nconst hour = new Date().toISOString().slice(0, 13);\nconst summary = breached\n  ? 'AI workflow SLO breach (' + hour + 'Z):\\n' + breaches.map((item) => item.workflow + ' ' + item.metric + '=' + item.value + ' limit=' + item.limit + ' runs=' + item.runs).join('\\n')\n  : 'AI workflows within SLO for ' + hour + 'Z. Samples: ' + sampleSize + '.';\nreturn [{\n  json: {\n    breached,\n    summary,\n    sampleSize,\n    idempotencyKey: 'eval:' + hour,\n    windowStart: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),\n    detail: { breaches, rows, limits, minSamples },\n  },\n}];"
+      },
+      "id": "44444444-0000-4000-8000-000000000114",
+      "name": "Evaluate Thresholds",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "INSERT INTO hub.eval_audits (idempotency_key, window_start, sample_size, breached, summary, detail)\nVALUES ($1, $2::timestamptz, $3, $4, $5, $6::jsonb)\nON CONFLICT (idempotency_key) DO UPDATE SET\n  sample_size = EXCLUDED.sample_size,\n  breached = EXCLUDED.breached,\n  summary = EXCLUDED.summary,\n  detail = EXCLUDED.detail",
+        "options": {
+          "queryReplacement": "={{ [$json.idempotencyKey, $json.windowStart, $json.sampleSize, $json.breached, $json.summary, $json.detail] }}"
+        }
+      },
+      "id": "44444444-0000-4000-8000-000000000115",
+      "name": "Log Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        1560,
+        480
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "credential-hub-postgres",
+          "name": "Hub Postgres"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "slo-breached",
+              "leftValue": "={{ $json.breached }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "44444444-0000-4000-8000-000000000116",
+      "name": "SLO Breached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1880,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_EVAL_CHANNEL_ID"
+        },
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "44444444-0000-4000-8000-000000000117",
+      "name": "Slack Digest",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        2200,
+        360
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {},
+      "id": "44444444-0000-4000-8000-000000000118",
+      "name": "Within SLO",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2200,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "SET_SLACK_EVAL_CHANNEL_ID"
+        },
+        "text": "AI eval monitor failed before it could publish a digest. Check the n8n execution log and hub.ai_run_log.",
+        "otherOptions": {}
+      },
+      "id": "44444444-0000-4000-8000-000000000119",
+      "name": "Eval Fallback Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1240,
+        820
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "credential-slack",
+          "name": "Slack account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500
+    },
+    {
+      "parameters": {},
+      "id": "44444444-0000-4000-8000-000000000120",
+      "name": "Error Sink",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        980
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Hourly Audit": {
+      "main": [
+        [
+          {
+            "node": "Apply Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Audit": {
+      "main": [
+        [
+          {
+            "node": "Apply Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Thresholds": {
+      "main": [
+        [
+          {
+            "node": "Fetch Run Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Run Stats": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Thresholds",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Eval Fallback Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Thresholds": {
+      "main": [
+        [
+          {
+            "node": "Log Audit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Audit": {
+      "main": [
+        [
+          {
+            "node": "SLO Breached?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Eval Fallback Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SLO Breached?": {
+      "main": [
+        [
+          {
+            "node": "Slack Digest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Within SLO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Digest": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Eval Fallback Alert": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Error Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "UTC",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
